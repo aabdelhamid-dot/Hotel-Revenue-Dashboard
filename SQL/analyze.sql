@@ -1,80 +1,119 @@
-USE hotel_reservations;
-GO
+-- Hotel Revenue Dashboard: SQL analysis (mirrors python/analyze.py)
+--
+-- Runs on DuckDB, which reads the CSV directly, so there is no database to
+-- set up. From the repository root:
+--     pip install duckdb
+--     python SQL/run_sql.py
+-- GitHub Actions runs the same command (.github/workflows/sql-analysis.yml).
+--
+-- Note: keep ';' out of comments, the runner splits statements on it.
 
--- Working dataset (equivalent to df + derived columns in analyze.py)
-IF OBJECT_ID('tempdb..#base') IS NOT NULL DROP TABLE #base;
+-- === SETUP: load the CSV and add derived columns ===
+CREATE OR REPLACE VIEW reservations AS
+SELECT * FROM read_csv_auto('python/Hotel Reservations.csv', header = true);
 
+CREATE OR REPLACE VIEW base AS
 SELECT
-	*,
-	(no_of_weekend_nights + no_of_week_nights) AS los,
-	(avg_price_per_room * (no_of_weekend_nights + no_of_week_nights)) AS booking_value,
-	CASE WHEN booking_status = 'Canceled' THEN 1 ELSE 0 END AS is_canceled,
-	case 
-			when arrival_month = 1 then 'Jan'
-			when arrival_month = 2 then 'Feb'
-			when arrival_month = 3 then 'Mar'
-			when arrival_month = 4 then 'Apr'
-			when arrival_month = 5 then 'May'
-			when arrival_month = 6 then 'Jun'
-			when arrival_month = 7 then 'Jul'
-			when arrival_month = 8 then 'Aug'
-			when arrival_month = 9 then 'Sep'
-			when arrival_month = 10 then 'Oct'
-			when arrival_month = 11 then 'Nov'
-			else 'Dec' end as ArrivalMonth,
-		case 
-			when lead_time between 0 and 7 then '0-7 days'
-			when lead_time between 8 and 30 then '8-30 days'
-			when lead_time between 31 and 90 then '31-90 days'
-			when lead_time between 91 and 180 then '91-180 days'
-			else '180+' end as leadtime_bucket	
-INTO #base
-FROM reservations;
-GO
+    r.*,
+    no_of_weekend_nights + no_of_week_nights                         AS los,
+    avg_price_per_room * (no_of_weekend_nights + no_of_week_nights)  AS booking_value,
+    CASE WHEN booking_status = 'Canceled' THEN 1 ELSE 0 END          AS is_canceled,
+    CASE
+        WHEN lead_time <= 7   THEN '1) 0-7d'
+        WHEN lead_time <= 30  THEN '2) 8-30d'
+        WHEN lead_time <= 90  THEN '3) 31-90d'
+        WHEN lead_time <= 180 THEN '4) 91-180d'
+        ELSE                       '5) 180d+'
+    END                                                              AS lead_bucket
+FROM reservations r;
 
 -- === DATASET ===
 SELECT
-	COUNT(*) AS n_bookings,
-	MIN(arrival_year) AS from_year,
-	MAX(arrival_year) AS to_year
-FROM #base;
+    COUNT(*)          AS n_bookings,
+    MIN(arrival_year) AS from_year,
+    MAX(arrival_year) AS to_year
+FROM base;
 
--- --- HEADLINE KPIs ---
+-- === HEADLINE KPIs ===
 SELECT
-	ROUND(CAST(SUM(is_canceled) AS FLOAT) * 100 / COUNT(*), 1)			AS cancellation_rate_pct,
-	ROUND(AVG(avg_price_per_room), 2)									AS adr_all,
-	ROUND((SELECT AVG(avg_price_per_room) FROM #base WHERE 	is_canceled = 0), 2) AS adr_kept,
-	ROUND(AVG(CAST(los AS FLOAT)), 2)									AS avg_los,
-	ROUND(AVG(CAST(lead_time AS FLOAT)), 1)							AS avg_lead_time,
-	ROUND(AVG(CAST(repeated_guest AS FLOAT))*100, 1)							AS repeat_guest_share_pct,
-	ROUND((select sum(booking_value) from #base where is_canceled = 1),0) AS lost_revenue,
-	ROUND((select sum(booking_value) from #base where is_canceled = 1) *100/  sum(booking_value) ,0) AS lost_revenue_pct
-FROM #base;
+    ROUND(AVG(is_canceled) * 100, 1)                                        AS cancellation_rate_pct,
+    ROUND(AVG(avg_price_per_room), 2)                                       AS adr_all,
+    ROUND(AVG(CASE WHEN is_canceled = 0 THEN avg_price_per_room END), 2)    AS adr_kept,
+    ROUND(AVG(los), 2)                                                      AS avg_los,
+    ROUND(AVG(lead_time), 1)                                                AS avg_lead_time,
+    ROUND(AVG(repeated_guest) * 100, 1)                                     AS repeat_guest_share_pct
+FROM base;
 
--- --- LEAD TIME vs CANCELLATION ---
+-- === REVENUE AND LEAKAGE (room-night value = ADR x length of stay) ===
 SELECT
-	leadtime_bucket,
-	ROUND(CAST(SUM(is_canceled) AS FLOAT) * 100 / COUNT(*), 1) AS cxl
+    ROUND(SUM(booking_value), 0)                                            AS potential_value,
+    ROUND(SUM(CASE WHEN is_canceled = 0 THEN booking_value ELSE 0 END), 0)  AS realized_value,
+    ROUND(SUM(CASE WHEN is_canceled = 1 THEN booking_value ELSE 0 END), 0)  AS lost_value,
+    ROUND(SUM(CASE WHEN is_canceled = 1 THEN booking_value ELSE 0 END)
+          * 100.0 / SUM(booking_value), 1)                                  AS lost_value_pct
+FROM base;
 
-FROM #base
-group by leadtime_bucket;
-
--- --- SEASONALITY (by arrival month, all years) ---
+-- === CANCELLATION BY MARKET SEGMENT (channel mix) ===
 SELECT
-	arrival_month,
-	ROUND(CAST(SUM(is_canceled) AS FLOAT) * 100 / COUNT(*), 1) AS cxl_rate,
-	ROUND(AVG(avg_price_per_room), 1) AS adr,
-	SUM(booking_value * (1 - is_canceled)) AS realized_revenue
-FROM #base
+    market_segment_type,
+    COUNT(*)                                                                AS bookings,
+    ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 1)                      AS share_of_bookings_pct,
+    ROUND(AVG(is_canceled) * 100, 1)                                        AS cxl_rate_pct,
+    ROUND(AVG(avg_price_per_room), 2)                                       AS adr,
+    ROUND(SUM(CASE WHEN is_canceled = 1 THEN booking_value ELSE 0 END), 0)  AS lost_value,
+    ROUND(SUM(CASE WHEN is_canceled = 1 THEN booking_value ELSE 0 END) * 100.0
+          / SUM(SUM(CASE WHEN is_canceled = 1 THEN booking_value ELSE 0 END)) OVER (), 1)
+                                                                            AS share_of_lost_value_pct
+FROM base
+GROUP BY market_segment_type
+ORDER BY bookings DESC;
+
+-- === LEAD TIME vs CANCELLATION ===
+SELECT
+    lead_bucket,
+    COUNT(*)                                AS bookings,
+    ROUND(AVG(is_canceled) * 100, 1)        AS cxl_rate_pct,
+    ROUND(AVG(avg_price_per_room), 2)       AS adr
+FROM base
+GROUP BY lead_bucket
+ORDER BY lead_bucket;
+
+-- === SPECIAL REQUESTS vs CANCELLATION ===
+SELECT
+    no_of_special_requests,
+    COUNT(*)                                AS bookings,
+    ROUND(AVG(is_canceled) * 100, 1)        AS cxl_rate_pct
+FROM base
+GROUP BY no_of_special_requests
+ORDER BY no_of_special_requests;
+
+-- === REPEAT GUESTS ===
+SELECT
+    repeated_guest,
+    COUNT(*)                                AS bookings,
+    ROUND(AVG(is_canceled) * 100, 1)        AS cxl_rate_pct,
+    ROUND(AVG(avg_price_per_room), 2)       AS adr
+FROM base
+GROUP BY repeated_guest
+ORDER BY repeated_guest;
+
+-- === SEASONALITY (by arrival month, all years) ===
+SELECT
+    arrival_month,
+    COUNT(*)                                                                AS bookings,
+    ROUND(AVG(is_canceled) * 100, 1)                                        AS cxl_rate_pct,
+    ROUND(AVG(avg_price_per_room), 1)                                       AS adr,
+    ROUND(SUM(CASE WHEN is_canceled = 0 THEN booking_value ELSE 0 END), 0)  AS realized_revenue
+FROM base
 GROUP BY arrival_month
 ORDER BY arrival_month;
 
--- --- ROOM TYPE MIX ---
+-- === ROOM TYPE MIX ===
 SELECT
-	room_type_reserved,
-	count(*) as bookings
-FROM #base
+    room_type_reserved,
+    COUNT(*)                                AS bookings,
+    ROUND(AVG(is_canceled) * 100, 1)        AS cxl_rate_pct,
+    ROUND(AVG(avg_price_per_room), 2)       AS adr
+FROM base
 GROUP BY room_type_reserved
-order by bookings desc;
-
-
+ORDER BY bookings DESC;
