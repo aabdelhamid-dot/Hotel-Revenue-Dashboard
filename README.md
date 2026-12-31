@@ -1,4 +1,4 @@
-# 🏨 Hotel Revenue Dashboard
+# 🏨 Hotel Revenue Dashboard 
 
 A revenue-management analysis of **36,275 hotel bookings (2017–2018)**, with an interactive
 dashboard of core KPIs and prioritized recommendations to increase revenue.
@@ -66,6 +66,18 @@ python analyze.py        # prints the full report and writes metrics.json
 
 `analyze.py` reads `Hotel Reservations.csv`, prints every KPI table, and emits **`metrics.json`** —
 the exact figures embedded in the dashboard.
+
+## Run the SQL
+
+The same analysis is available in SQL (`SQL/analyze.sql`, DuckDB dialect). DuckDB reads the CSV directly, so
+no database setup is needed:
+
+```bash
+pip install duckdb pandas
+python SQL/run_sql.py
+```
+
+On GitHub: **Actions → Run SQL analysis → Run workflow**. The result tables appear in the job summary.
 
 ## Files
 
