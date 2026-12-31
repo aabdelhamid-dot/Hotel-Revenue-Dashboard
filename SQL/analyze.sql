@@ -10,7 +10,7 @@
 
 -- === SETUP: load the CSV and add derived columns ===
 CREATE OR REPLACE VIEW reservations AS
-SELECT * FROM read_csv_auto('python/Hotel Reservations.csv', header = true);
+SELECT * FROM read_csv_auto('data/Hotel Reservations.csv', header = true);
 
 CREATE OR REPLACE VIEW base AS
 SELECT
