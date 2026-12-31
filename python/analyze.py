@@ -1,5 +1,6 @@
 import pandas as pd, numpy as np
-df = pd.read_csv("Hotel Reservations.csv")
+url = "https://raw.githubusercontent.com/aabdelhamid-dot/Hotel-Revenue-Dashboard/data/Hotel%20Reservations.csv"
+df = pd.read_csv(url)
 df.columns = [c.strip() for c in df.columns]
 
 df['los'] = df['no_of_weekend_nights'] + df['no_of_week_nights']
