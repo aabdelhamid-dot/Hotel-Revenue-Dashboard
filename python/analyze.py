@@ -1,5 +1,5 @@
 import pandas as pd, numpy as np
-url = "https://raw.githubusercontent.com/aabdelhamid-dot/Hotel-Revenue-Dashboard/data/Hotel%20Reservations.csv"
+url = "https://github.com/aabdelhamid-dot/Hotel-Revenue-Dashboard/blob/main/data/Hotel%20Reservations.csv"
 df = pd.read_csv(url)
 df.columns = [c.strip() for c in df.columns]
 
